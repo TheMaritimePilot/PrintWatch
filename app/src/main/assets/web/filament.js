@@ -134,10 +134,22 @@
     }, 6000);
   }
 
+  /** Where spools go when they come off a printer (Filament settings); "Hydrobox" unless changed. */
+  function unloadPlace() { return data.unloadPlace || 'Hydrobox'; }
+
+  /** A spool was taken out of a printer slot: it now sits in the unload place. */
+  function takeOff(id) {
+    var sp = spool(id);
+    if (sp) sp.place = unloadPlace();
+  }
+
   function assign(c, slot, id) {
+    var key = slotKey(c, slot);
+    var previous = data.slots[key];
+    if (previous && previous !== id) takeOff(previous);
     // a physical spool can only be in one place
     Object.keys(data.slots).forEach(function (k) { if (data.slots[k] === id) delete data.slots[k]; });
-    if (id) data.slots[slotKey(c, slot)] = id; else delete data.slots[slotKey(c, slot)];
+    if (id) { data.slots[key] = id; if (spool(id)) delete spool(id).place; } else delete data.slots[key];
     if (id) pushToPrinter(printerKey(c), slot, spool(id));
     save();
     core.rerender();
@@ -209,11 +221,14 @@
           changed = true;
         }
         if (data.slots[key] !== sp.id) {
+          if (data.slots[key]) takeOff(data.slots[key]); // the RFID spool replaced another one
           Object.keys(data.slots).forEach(function (k) { if (data.slots[k] === sp.id) delete data.slots[k]; });
           data.slots[key] = sp.id;
+          delete sp.place;
           changed = true;
         }
       } else if (!t.type && data.slots[key] && t.slot !== 254) {
+        takeOff(data.slots[key]);
         delete data.slots[key]; // spool taken out of the AMS
         changed = true;
       }
@@ -399,6 +414,10 @@
         '"Filament left now" if this spool is not new.');
       form.appendChild(tip);
     }
+    if (defaults.copyOf) {
+      form.appendChild(el('p', 'hint full', 'A copy of ' + defaults.copyOf + ' as a new, full spool. ' +
+        'Change what is different and tap Save.'));
+    }
     var fBrand = input('text', d.brand || defaults.brand || '', { placeholder: 'e.g. Bambu Lab, eSun, Polymaker' });
     var fMat = input('text', d.material || defaults.material || 'PLA', { list: 'materialList' });
     var fSub = input('text', d.sub || defaults.sub || '', { placeholder: 'e.g. PLA Basic, Matte' });
@@ -408,8 +427,8 @@
     var fTare = input('number', d.tare != null ? d.tare : (defaults.tare != null ? defaults.tare : 250), { inputmode: 'decimal', min: 0 });
     var remainShown = sp ? String(Math.round(remaining(sp))) : '';
     var fRemain = input('number', remainShown, { inputmode: 'decimal', min: 0, placeholder: 'full' });
-    var fPrice = input('number', d.price || '', { inputmode: 'decimal', min: 0, step: '0.01', placeholder: 'optional' });
-    var fNote = input('text', d.note || '', { placeholder: 'optional' });
+    var fPrice = input('number', d.price || defaults.price || '', { inputmode: 'decimal', min: 0, step: '0.01', placeholder: 'optional' });
+    var fNote = input('text', d.note || defaults.note || '', { placeholder: 'optional' });
     var fLoc = el('select');
     var currentLoc = sp ? locationOf(sp.id) : (defaults.location || 'place:Shelf');
     locationOptions().forEach(function (o) {
@@ -478,7 +497,15 @@
         commit({ type: 'upsert', spool: s2, remaining: left, location: loc }, function () { if (done) done(spool(s2.id)); });
       }
     });
-    core.dialog(isNew ? 'New spool' : 'Edit spool', form, buttons, true);
+    core.dialog(isNew ? (defaults.copyOf ? 'Copy spool' : 'New spool') : 'Edit spool', form, buttons, true);
+  }
+
+  /** A new, full spool with the same brand, material, colour, weights and price. */
+  function copySpool(sp) {
+    editSpool(null, {
+      brand: sp.brand, material: sp.material, sub: sp.sub, colorHex: sp.colorHex, colorName: sp.colorName,
+      initial: sp.initial, tare: sp.tare, price: sp.price, note: sp.rfid ? '' : sp.note, copyOf: spoolName(sp)
+    }, null);
   }
 
   function weighSpool(sp) {
@@ -542,7 +569,8 @@
   }
   function places() {
     var list = (data.places && data.places.length ? data.places : ['Shelf']).slice();
-    if (list.indexOf('Shelf') < 0) list.unshift('Shelf');
+    if (list.indexOf(unloadPlace()) < 0) list.unshift(unloadPlace());
+    if (list.indexOf('Shelf') < 0) list.push('Shelf');
     return list;
   }
   function locationOf(id) {
@@ -566,6 +594,7 @@
     } else if (op.type === 'settings') {
       if (Array.isArray(op.places)) data.places = op.places;
       if (op.syncPrinter != null) data.syncPrinter = !!op.syncPrinter;
+      if (op.unloadPlace) data.unloadPlace = String(op.unloadPlace).slice(0, 40);
       if (op.low != null) data.low = num(op.low, 150);
       if (op.currency != null) data.currency = String(op.currency).slice(0, 3);
     } else if (op.type === 'replace' && op.data && Array.isArray(op.data.spools)) {
@@ -580,7 +609,7 @@
     if (loc.indexOf('slot:') === 0) {
       var key = loc.slice(5);
       var previous = spool(data.slots[key]);
-      if (previous && previous.id !== sp.id) previous.place = 'Shelf';
+      if (previous && previous.id !== sp.id) previous.place = unloadPlace();
       data.slots[key] = sp.id;
       delete sp.place;
       var cut = key.lastIndexOf(':');
@@ -882,7 +911,7 @@
         return [name, '0' + pi + '|' + name];
       }
       var place = key.slice(6) || 'Shelf';
-      return [place, '1' + (place === 'Shelf' ? '0' : '1') + place.toLowerCase()];
+      return [place, '1' + (place === unloadPlace() ? '0' : place === 'Shelf' ? '1' : '2') + place.toLowerCase()];
     }
     return ['', ''];
   }
@@ -977,8 +1006,11 @@
     bw.addEventListener('click', function () { weighSpool(sp); });
     var be = el('button', 'ghost', 'Edit');
     be.addEventListener('click', function () { editSpool(sp); });
+    var bc = el('button', 'ghost', 'Copy');
+    bc.addEventListener('click', function () { copySpool(sp); });
     acts.appendChild(bw);
     acts.appendChild(be);
+    acts.appendChild(bc);
     card.appendChild(acts);
     return card;
   }
@@ -1072,10 +1104,21 @@
     var plF = field('Your own places, separated by commas (besides the printers)', pl);
     plF.classList.add('full');
     form.appendChild(plF);
+    var unload = input('text', unloadPlace(), { list: 'placeList', placeholder: 'Hydrobox' });
+    var dl = el('datalist');
+    dl.id = 'placeList';
+    places().forEach(function (x) { var o = el('option'); o.value = x; dl.appendChild(o); });
+    var unF = field('Spools taken off a printer go to', unload);
+    unF.appendChild(dl);
+    unF.classList.add('full');
+    form.appendChild(unF);
     core.dialog('Filament settings', form, [{ label: 'Cancel' }, {
       label: 'Save', cls: 'primary', fn: function () {
         var list = pl.value.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
-        commit({ type: 'settings', low: Math.max(0, num(low.value, 150)), currency: cur.value.trim(), places: list, syncPrinter: sync.checked });
+        var un = unload.value.trim() || 'Hydrobox';
+        if (list.indexOf(un) < 0) list.unshift(un);
+        commit({ type: 'settings', low: Math.max(0, num(low.value, 150)), currency: cur.value.trim(), places: list,
+          syncPrinter: sync.checked, unloadPlace: un });
       }
     }], true);
   }

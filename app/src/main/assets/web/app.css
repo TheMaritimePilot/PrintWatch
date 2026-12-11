@@ -465,3 +465,19 @@ body.viewer .amssvg { height: clamp(110px, 30vw, 200px); }
   body.viewer .libbtn span { display: none; }
 }
 .pininput { background: var(--card2); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 9px 12px; font-size: 17px; width: 160px; }
+
+/* hand filament changes */
+.swapline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; color: var(--muted); margin-top: 4px; }
+.swapline i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; border: 1px solid rgba(255,255,255,.35); }
+.swapline b { color: var(--text); font-weight: 500; }
+.alert.swapwait {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  background: rgba(227,179,65,.18); color: var(--text); border: 2px solid var(--warn);
+  animation: pw-swap 1.6s ease-in-out infinite;
+}
+.alert.swapwait > i { width: 34px; height: 34px; border-radius: 50%; flex: none; border: 2px solid rgba(255,255,255,.5); }
+.alert.swapwait .swaptext { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.alert.swapwait .swaptext b { font-size: 19px; }
+.alert.swapwait .swaptext span { font-size: 13px; color: var(--muted); }
+.alert.swapwait button { padding: 10px 14px; font-size: 15px; flex: none; }
+@keyframes pw-swap { 50% { border-color: rgba(227,179,65,.35); } }

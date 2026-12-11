@@ -252,6 +252,16 @@
         changed = true;
       }
       if (num(p.mc_percent) > j.pct) { j.pct = num(p.mc_percent); changed = true; }
+      var mm = s.model || {};
+      if (mm.first && mm.swaps && mm.swaps.length && String(mm.key || '').indexOf(name + '|') === 0) {
+        j.filamentSpools = j.filamentSpools || {};
+        if (!j.firstSeen) {
+          j.firstSeen = true;
+          var onHolder = data.slots[pk + ':254'];
+          if (onHolder && !j.filamentSpools[mm.first]) j.filamentSpools[mm.first] = onHolder;
+          changed = true;
+        }
+      }
     } else if ((g === 'FINISH' || g === 'FAILED') && name && data.done.indexOf(key) < 0) {
       var job = data.jobs[pk];
       var start = num(p.gcode_start_time) * 1000;
@@ -259,13 +269,13 @@
       if (seen || start > data.since) {
         var m = s.model || {};
         if (m.status === 'ok' && String(m.key || '').indexOf(name + '|') === 0) {
-          book(c, p, key, job, m.filaments || [], g);
+          book(c, p, key, job, m.filaments || [], g, m);
           return;
         }
         if (String(m.status || '').indexOf('error') === 0) {
           c.filErrorSince = c.filErrorSince || Date.now();
           if (Date.now() - c.filErrorSince > 8 * 60000) { // the app retries the download for a few minutes
-            book(c, p, key, job, null, g);
+            book(c, p, key, job, null, g, m);
             return;
           }
         }
@@ -303,8 +313,11 @@
     return best;
   }
 
-  function book(c, p, key, job, filaments, g) {
+  function book(c, p, key, job, filaments, g, model) {
     var pk = printerKey(c);
+    // hand filament changes on the external spool: each filament goes to the spool you said you loaded
+    var manual = model && model.swaps && model.swaps.length && !(p.ams && p.ams.ams && p.ams.ams.length);
+    var lastLoaded = manual ? model.swaps[model.swaps.length - 1].filament : 0;
     var pct = Math.max(job ? job.pct : 0, num(p.mc_percent));
     var frac = g === 'FINISH' ? 1 : Math.min(1, pct / 100);
     var entry = {
@@ -317,8 +330,16 @@
       used.forEach(function (f) {
         var grams = round1(num(f.grams) * frac);
         if (grams <= 0) return;
-        var slot = matchSlot(p, job && job.trays, f, used.length === 1);
-        var sp = slot == null ? null : spool(data.slots[pk + ':' + slot]);
+        var slot, sp;
+        if (manual) {
+          slot = 254;
+          var id = job && job.filamentSpools && job.filamentSpools[f.id];
+          if (!id && num(f.id) === num(lastLoaded)) id = data.slots[pk + ':254']; // still on the holder
+          sp = spool(id);
+        } else {
+          slot = matchSlot(p, job && job.trays, f, used.length === 1);
+          sp = slot == null ? null : spool(data.slots[pk + ':' + slot]);
+        }
         if (sp) { sp.used = round1(num(sp.used) + grams); sp.lastUsed = Date.now(); }
         entry.items.push({
           spool: sp ? sp.id : null, label: sp ? spoolName(sp) : (f.type || 'Filament') + ' (no spool linked)',
@@ -387,6 +408,42 @@
     var r = remaining(sp);
     row.appendChild(el('span', 'rem' + (r < data.low ? ' low' : ''), Math.round(r) + ' g'));
     return row;
+  }
+
+
+  /** At a hand filament change: which spool from the library is going onto the holder now. */
+  function pickForSwap(c, filamentId) {
+    var s0 = c.state || {}, m = s0.model || {};
+    var f = null;
+    (m.filaments || []).forEach(function (x) { if (num(x.id) === num(filamentId)) f = x; });
+    f = f || {};
+    var want = String(f.type || '').toUpperCase();
+    var fcol = core.colorOf(String(f.color || '').replace('#', ''));
+    var list = data.spools.filter(function (sp) { return !sp.archived; });
+    list.sort(function (a, b) {
+      var ma = String(a.material).toUpperCase() === want ? 0 : 1, mb = String(b.material).toUpperCase() === want ? 0 : 1;
+      return ma - mb || colorDist(a.colorHex, fcol) - colorDist(b.colorHex, fcol);
+    });
+    function record(id) {
+      var pk = printerKey(c);
+      var job = data.jobs[pk];
+      if (job) { job.filamentSpools = job.filamentSpools || {}; job.filamentSpools[filamentId] = id; }
+      assign(c, 254, id);
+    }
+    var box = el('div', 'picker');
+    box.appendChild(el('p', 'hint', 'The print asks for ' + (f.type || 'filament') + ' in this colour. Pick the spool you are loading, ' +
+      'so its grams are taken off the right spool.'));
+    list.forEach(function (sp) {
+      var row = spoolRow(sp, false);
+      row.addEventListener('click', function () { core.closeDialog(); record(sp.id); });
+      box.appendChild(row);
+    });
+    core.dialog('Spool for filament ' + filamentId, box, [
+      { label: 'Cancel' },
+      { label: '+ New spool', cls: 'primary', fn: function () {
+        catalogPicker({ material: f.type || 'PLA', colorHex: fcol || '#ffffff' }, function (sp) { record(sp.id); });
+      } }
+    ], true);
   }
 
   // --------------------------------------------------------- spool editor
@@ -1186,7 +1243,7 @@
   }
 
   window.PWFil = {
-    init: init, track: track, trays: trays, trayLabel: trayLabel, pickSpool: pickSpool,
+    init: init, track: track, trays: trays, trayLabel: trayLabel, pickSpool: pickSpool, pickForSwap: pickForSwap,
     open: open, close: close, isOpen: isOpen, version: function () { return ver; },
     remoteGet: remoteGet, remoteOp: remoteOp,
     _data: function () { return data; } // for tests

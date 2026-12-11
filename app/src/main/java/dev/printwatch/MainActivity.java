@@ -381,6 +381,11 @@ public class MainActivity extends Activity implements PrinterConnection.Callback
     }
 
     @Override
+    public void onLog(int index, String line) {
+        Updater.log(this, "Printer " + (index + 1) + ": " + line);
+    }
+
+    @Override
     public void onFrame(int index) {
         synchronized (pendingState) {
             pendingFrame.put(index, true);

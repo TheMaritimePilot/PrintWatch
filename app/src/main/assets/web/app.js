@@ -89,7 +89,7 @@
       i: i, cfg: p, node: node,
       name: q('.name'), pill: q('.pill'), wifi: q('.wifi'),
       cam: q('.cam'), live: q('img.live'), model: q('img.model'), camEmpty: q('.cam-empty'), layer: q('.cam-layer'),
-      pct: q('.pct'), remain: q('.remain'), eta: q('.eta'), bar: q('.bar i'), file: q('.file'), fil: q('.fil'),
+      pct: q('.pct'), remain: q('.remain'), eta: q('.eta'), bar: q('.bar i'), file: q('.file'), fil: q('.fil'), swapline: q('.swapline'),
       alert: q('.alert'), nozzle: q('.nozzle'), bed: q('.bed'), fanPart: q('.fan-part'), fanAux: q('.fan-aux'),
       fanCh: q('.fan-ch'), speedLbl: q('.cbtn.speed span'), ams: q('.ams'),
       offline: q('.offline'), why: q('.offline .why'),
@@ -245,9 +245,28 @@
     }
     (p.hms || []).forEach(function (h) { msgs.push(hmsCode(h)); });
     if (!msgs.length && g === 'PAUSE' && stage && num(p.stg_cur) !== 16) { msgs.push(stage); warnOnly = true; }
-    c.alert.classList.toggle('hidden', !msgs.length || !online);
-    c.alert.classList.toggle('warn', warnOnly);
-    c.alert.textContent = msgs.length ? '⚠ ' + msgs.join('  ·  ') : '';
+    var swap = swapInfo(c, s, job);
+    renderSwap(c, swap, g, online);
+    if (swap && swap.waiting) {
+      // the printer waits for a filament change by hand: a big banner instead of the stage text
+      c.alert.className = 'alert swapwait';
+      c.alert.textContent = '';
+      var dot = el('i');
+      dot.style.background = swap.next.color || '#888';
+      c.alert.appendChild(dot);
+      var t = el('div', 'swaptext');
+      t.appendChild(el('b', null, 'Load ' + swap.next.label));
+      t.appendChild(el('span', null, 'Swap ' + swap.next.n + ' of ' + swap.total + ' \u00b7 then resume (green button here, or on the printer)'));
+      c.alert.appendChild(t);
+      if (!VIEWER) {
+        var b = el('button', 'primary', 'Which spool?');
+        b.setAttribute('data-swapspool', swap.next.filament);
+        c.alert.appendChild(b);
+      }
+    } else {
+      c.alert.className = 'alert' + (warnOnly ? ' warn' : '') + (!msgs.length || !online ? ' hidden' : '');
+      c.alert.textContent = msgs.length ? '\u26a0 ' + msgs.join('  \u00b7  ') : '';
+    }
 
     // stats
     setNode(c.nozzle, temp(p.nozzle_temper, p.nozzle_target_temper));
@@ -459,6 +478,83 @@
     };
   }
 
+
+  // --------------------------------------- hand filament changes (external spool)
+
+  /**
+   * For a job with filament changes on a printer without an AMS ("multicolour with external"):
+   * which swap comes next, and whether the printer is waiting for it now.
+   */
+  function swapInfo(c, s, job) {
+    var p = (s && s.print) || {}, m = (s && s.model) || {};
+    if (!job || !m.swaps || !m.swaps.length) return null;
+    if (String(m.key || '').indexOf((p.subtask_name || '') + '|') !== 0) return null;
+    var units = p.ams && p.ams.ams;
+    if (units && units.length) return null; // an AMS changes filament by itself
+    var left = num(p.mc_remaining_time, -1);
+    // swaps we saw the printer pause for and then continue count as done
+    var mem = c.swapMem;
+    if (!mem || mem.key !== m.key) mem = c.swapMem = { key: m.key, resumed: 0, waiting: 0 };
+    if (p.gcode_state !== 'PAUSE' && mem.waiting) { mem.resumed = Math.max(mem.resumed, mem.waiting); mem.waiting = 0; }
+    var next = null;
+    for (var i = 0; i < m.swaps.length; i++) {
+      // swaps whose "time left" is clearly above the current one have happened already
+      if (m.swaps[i].n <= mem.resumed) continue;
+      if (left < 0 || num(m.swaps[i].left) <= left + 1) { next = m.swaps[i]; break; }
+    }
+    if (next && p.gcode_state === 'PAUSE') mem.waiting = next.n;
+    var fil = {};
+    (m.filaments || []).forEach(function (f) { fil[String(f.id)] = f; });
+    function describe(id) {
+      var f = fil[String(id)] || {};
+      return { filament: id, color: f.color || '#888', label: colourName(f.color) + ' ' + (f.type || '') + ' (filament ' + id + ')' };
+    }
+    var info = { total: m.swaps.length, done: next ? next.n - 1 : m.swaps.length };
+    if (next) {
+      var d = describe(next.filament);
+      info.next = { n: next.n, layer: next.layer, filament: next.filament, color: d.color, label: d.label,
+        inMin: left >= 0 ? Math.max(0, left - num(next.left)) : null };
+      info.waiting = p.gcode_state === 'PAUSE';
+    }
+    return info;
+  }
+
+  function renderSwap(c, swap, g, online) {
+    var show = !!(swap && online && ACTIVE[g]);
+    c.swapline.classList.toggle('hidden', !show);
+    if (!show) return;
+    c.swapline.textContent = '';
+    c.swapline.appendChild(el('span', 'swapicon', '🎨'));
+    if (!swap.next) {
+      c.swapline.appendChild(document.createTextNode('All ' + swap.total + ' filament changes done'));
+      return;
+    }
+    var dot = el('i');
+    dot.style.background = swap.next.color;
+    c.swapline.appendChild(document.createTextNode('Swap ' + swap.next.n + ' of ' + swap.total + ' · next: '));
+    c.swapline.appendChild(dot);
+    c.swapline.appendChild(el('b', null, swap.next.label.replace(/ \(filament \d+\)$/, '')));
+    c.swapline.appendChild(document.createTextNode(' at layer ' + swap.next.layer +
+      (swap.waiting ? ' · now' : swap.next.inMin != null ? ' · in about ' + fmtDur(swap.next.inMin) : '')));
+  }
+
+  /** A plain colour name for a hex colour, e.g. "#ffff00" -> "yellow". */
+  function colourName(hex) {
+    var v = parseInt(String(hex || '#888888').replace('#', '').slice(0, 6), 16);
+    if (isNaN(v)) return '';
+    var r = (v >> 16) / 255, gg = ((v >> 8) & 255) / 255, b = (v & 255) / 255;
+    var max = Math.max(r, gg, b), min = Math.min(r, gg, b), l = (max + min) / 2, d = max - min;
+    var sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    if (l > 0.88) return 'white';
+    if (l < 0.13) return 'black';
+    if (sat < 0.18) return 'grey';
+    var h = max === r ? 60 * (((gg - b) / d) % 6) : max === gg ? 60 * ((b - r) / d + 2) : 60 * ((r - gg) / d + 4);
+    if (h < 0) h += 360;
+    var names = [[15, 'red'], [40, 'orange'], [65, 'yellow'], [160, 'green'], [195, 'cyan'], [250, 'blue'], [290, 'purple'], [345, 'pink'], [361, 'red']];
+    for (var i = 0; i < names.length; i++) if (h < names[i][0]) return names[i][1];
+    return '';
+  }
+
   // ------------------------------------------------------- native callbacks
 
   function onState(i, s) {
@@ -520,6 +616,8 @@
   }
 
   function onCardClick(c, e) {
+    var sw = e.target.closest('[data-swapspool]');
+    if (sw) { window.PWFil.pickForSwap(c, +sw.getAttribute('data-swapspool')); return; }
     var tr = e.target.closest('[data-tray]');
     if (tr) { if (!VIEWER) window.PWFil.pickSpool(c, tr.getAttribute('data-tray')); return; }
     var t = e.target.closest('[data-act],[data-set],.cam');

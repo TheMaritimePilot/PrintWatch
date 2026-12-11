@@ -27,6 +27,11 @@ network**. There is no server, no Home Assistant, no kiosk browser and no Bambu 
   you set a PIN; then the light, pause, stop, speed and temperature buttons work too (5 wrong PINs
   lock it for 5 minutes). Away from home: install [Tailscale](https://tailscale.com) on the tablet
   and the phone and use the 100.x address. Only home-network and Tailscale addresses are accepted.
+- **Multicolour with the external spool** ("Meerkleurig met externe" in Bambu Studio): PrintWatch reads
+  the filament changes from the print file and shows "Swap 2 of 6 · next: black TPU at layer 1 · in
+  about 4 min". When the printer stops for a change, a banner says which colour to load, the light
+  flashes and the tablet beeps; "Which spool?" records the spool you load, so each colour's grams
+  are taken off the right spool. (Start these prints from Bambu Studio for now.)
 - **Print from the SD card**: every job you send from Bambu Studio / OrcaSlicer is stored on the
   printer. The **Files** button lists those files; pick one, choose the plate, check which AMS slot
   or external spool feeds each colour (suggested automatically, with a warning when a spool may

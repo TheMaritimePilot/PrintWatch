@@ -228,6 +228,12 @@
       if (slotsUsed[254] && Object.keys(slotsUsed).length > 1) {
         msgs.push('A print can use the AMS or the external spool, not both.'); blocking = true;
       }
+      if (!hasAms && used.length > 1) {
+        msgs.push('This file uses ' + used.length + ' filaments, so the printer needs filament changes by hand ' +
+          '("Multicolour with external" in Bambu Studio). For now, start this print from Bambu Studio; ' +
+          'PrintWatch will still guide you through the changes.');
+        blocking = true;
+      }
       if (busy) { msgs.push('The printer is busy or offline; you can print when it is idle.'); blocking = true; }
       warn.textContent = msgs.join(' ');
       warn.classList.toggle('hidden', !msgs.length);

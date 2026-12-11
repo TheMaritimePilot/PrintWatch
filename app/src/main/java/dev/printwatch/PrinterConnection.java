@@ -30,6 +30,8 @@ public final class PrinterConnection {
         void onState(int index, String json);
         /** Called on a background thread when a new camera frame is available. */
         void onFrame(int index);
+        /** A line for the app log (diagnostics). */
+        default void onLog(int index, String line) { }
     }
 
     public static final class Config {
@@ -78,6 +80,10 @@ public final class PrinterConnection {
     // job preview (from the .3mf on the SD card)
     private volatile byte[] modelImage;
     private JSONArray modelFilaments = new JSONArray();
+    private JSONArray modelSwaps = new JSONArray();
+    private int modelFirst = 0;
+    private volatile boolean watchRequests = true; // also listen to commands other apps send (diagnostics)
+    private String lastSnapshot = "";
     private String modelKey = "";
     private String modelStatus = "none";
     private int modelAttempts;
@@ -267,10 +273,48 @@ public final class PrinterConnection {
         return "PREPARE".equals(g) || "RUNNING".equals(g) || "PAUSE".equals(g) || "SLICING".equals(g);
     }
 
+    /**
+     * While a print pauses or is in a special stage, write what the printer reports to the app log,
+     * so pauses for hand filament changes can be recognised exactly.
+     */
+    private void logSnapshot() {
+        String snap;
+        synchronized (stateLock) {
+            String g = print.optString("gcode_state", "");
+            int stage = print.optInt("stg_cur", -1);
+            if (!busy(g) || ("RUNNING".equals(g) && (stage == 0 || stage == 255 || stage == -1))) return;
+            JSONObject ams = print.optJSONObject("ams");
+            JSONObject vt = print.optJSONObject("vt_tray");
+            snap = g + " stage=" + stage + " sub=" + print.opt("mc_print_sub_stage")
+                    + " err=" + print.optLong("print_error", 0) + " hms=" + print.opt("hms")
+                    + " layer=" + print.opt("layer_num") + " left=" + print.opt("mc_remaining_time")
+                    + (ams == null ? "" : " tray_now=" + ams.opt("tray_now") + " tray_tar=" + ams.opt("tray_tar")
+                    + " ams_status=" + print.opt("ams_status"))
+                    + (vt == null ? "" : " ext=" + vt.optString("tray_type") + "/" + vt.optString("tray_color"));
+            if (snap.equals(lastSnapshot)) return;
+            lastSnapshot = snap;
+        }
+        callback.onLog(index, snap);
+    }
+
     /** Chamber light automation: on when a print starts; 5 flashes and off when it ends. */
     private void onJobChange(String before, String after) {
         if (!cfg.lightAuto) return;
-        if (!busy(before) && ("PREPARE".equals(after) || "RUNNING".equals(after))) {
+        if ("PAUSE".equals(after) && busy(before)) {
+            // the printer waits for you (e.g. a hand filament change): 3 flashes, then on for the camera
+            Thread t = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 3 && running; i++) {
+                        setChamberLight(false);
+                        Thread.sleep(500);
+                        setChamberLight(true);
+                        Thread.sleep(500);
+                    }
+                } catch (InterruptedException ignored) { }
+            }, "light-pause-" + index);
+            t.setDaemon(true);
+            t.start();
+        } else if (!busy(before) && ("PREPARE".equals(after) || "RUNNING".equals(after))) {
             setChamberLight(true);
         } else if (busy(before) && ("FINISH".equals(after) || "FAILED".equals(after))) {
             Thread t = new Thread(() -> {
@@ -313,10 +357,25 @@ public final class PrinterConnection {
                 mqtt = m;
                 if (!running) { m.close(); break; }
                 m.subscribe("device/" + cfg.serial + "/report");
+                long requestsSince = 0;
+                if (watchRequests) {
+                    // Commands from Bambu Studio show which options it uses to start a print. If the
+                    // printer drops the connection for this subscription, it is not tried again.
+                    m.subscribe("device/" + cfg.serial + "/request");
+                    requestsSince = System.currentTimeMillis();
+                }
                 requestFullStatus();
                 setStatus("online", "");
                 backoff = 2000;
-                m.readLoop(this::onMessage);
+                try {
+                    m.readLoop(this::onMessage);
+                } catch (Exception e) {
+                    if (requestsSince > 0 && System.currentTimeMillis() - requestsSince < 10000 && watchRequests) {
+                        watchRequests = false;
+                        callback.onLog(index, "Printer does not allow listening to commands; switched that off");
+                    }
+                    throw e;
+                }
             } catch (Exception e) {
                 if (!running) break;
                 setStatus("offline", describe(e));
@@ -368,6 +427,13 @@ public final class PrinterConnection {
             JSONObject p = msg.optJSONObject("print");
             if (p == null) return;
             String cmd = p.optString("command", "push_status");
+            if (topic.endsWith("/request")) {
+                if ("project_file".equals(cmd)) {
+                    String c = msg.toString();
+                    callback.onLog(index, "Start command seen: " + (c.length() > 1200 ? c.substring(0, 1200) : c));
+                }
+                return;
+            }
             if (!"push_status".equals(cmd)) return;
             String before, after;
             synchronized (stateLock) {
@@ -377,6 +443,7 @@ public final class PrinterConnection {
                 if (!after.isEmpty()) lastGcode = after;
             }
             if (before != null && !after.isEmpty() && !after.equals(before)) onJobChange(before, after);
+            logSnapshot();
             maybeFetchModel();
             emit();
         } catch (JSONException ignored) {
@@ -444,6 +511,8 @@ public final class PrinterConnection {
                 modelAttempts = 0;
                 modelImage = null;
                 modelFilaments = new JSONArray();
+                modelSwaps = new JSONArray();
+                modelFirst = 0;
             }
             modelFetching = true;
             modelAttempts++;
@@ -466,6 +535,8 @@ public final class PrinterConnection {
                 if (r != null) {
                     modelImage = r.image;
                     modelFilaments = r.filaments;
+                    modelSwaps = r.swaps;
+                    modelFirst = r.firstFilament;
                 }
             }
             emit();
@@ -595,6 +666,8 @@ public final class PrinterConnection {
                 model.put("status", modelStatus);
                 model.put("image", modelImage != null);
                 model.put("filaments", modelFilaments);
+                model.put("swaps", modelSwaps);
+                model.put("first", modelFirst);
                 o.put("model", model);
             } catch (JSONException ignored) { }
             json = o.toString();

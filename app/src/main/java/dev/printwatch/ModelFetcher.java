@@ -34,6 +34,9 @@ final class ModelFetcher {
     static final class Result {
         byte[] image;                         // PNG, may be null
         JSONArray filaments = new JSONArray(); // [{type, color, grams, meters}]
+        /** Filament changes during the print: [{n, layer, filament (1-based), left (minutes)}]. */
+        JSONArray swaps = new JSONArray();
+        int firstFilament = 0;                 // 1-based filament loaded at the start, 0 if unknown
     }
 
     private static final long MAX_SIZE = 300L * 1024 * 1024;
@@ -371,8 +374,50 @@ final class ModelFetcher {
                 String xml = new String(readAll(zip.getInputStream(info)), StandardCharsets.UTF_8);
                 r.filaments = filamentsForPlate(xml, plate);
             }
+            ZipEntry gcode = zip.getEntry("Metadata/plate_" + plate + ".gcode");
+            if (gcode != null) {
+                try (InputStream in = zip.getInputStream(gcode)) { readSwaps(in, r); } catch (Exception ignored) { }
+            }
         }
         return r;
+    }
+
+    private static final Pattern M73_LAYER = Pattern.compile("^M73 L(\\d+)");
+    private static final Pattern M73_LEFT = Pattern.compile("^M73 P\\d+ R(\\d+)");
+    private static final Pattern TOOL = Pattern.compile("^T(\\d+)\\s*(;.*)?$");
+
+    /**
+     * Reads the filament changes from Bambu G-code: every "T<n>" (n < 255) is a change to filament n+1.
+     * The first one, before layer 1, is the filament loaded at the start. With an AMS these happen by
+     * themselves; on a printer with only the external spool ("multicolour with external") each one is
+     * a pause where you load the filament by hand.
+     */
+    static void readSwaps(InputStream in, Result r) throws IOException {
+        BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 65536);
+        String line;
+        int layer = 0, left = -1, n = 0;
+        while ((line = br.readLine()) != null) {
+            line = line.trim();                               // the start G-code indents some commands
+            if (line.isEmpty() || (line.charAt(0) != 'M' && line.charAt(0) != 'T')) continue;
+            Matcher m;
+            if (line.startsWith("M73 L")) {
+                if ((m = M73_LAYER.matcher(line)).find()) layer = Integer.parseInt(m.group(1));
+            } else if (line.startsWith("M73 P")) {
+                if ((m = M73_LEFT.matcher(line)).find()) left = Integer.parseInt(m.group(1));
+            } else if (line.charAt(0) == 'T' && (m = TOOL.matcher(line)).matches()) {
+                int t = Integer.parseInt(m.group(1));
+                if (t >= 255) continue;                      // T255 unload, T1000 dummy
+                if (layer == 0 && r.firstFilament == 0) { r.firstFilament = t + 1; continue; }
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("n", ++n);
+                    o.put("layer", layer);
+                    o.put("filament", t + 1);
+                    o.put("left", left);
+                    r.swaps.put(o);
+                } catch (Exception ignored) { }
+            }
+        }
     }
 
     static JSONArray filamentsForPlate(String xml, int plate) {
